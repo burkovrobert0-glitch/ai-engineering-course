@@ -1,19 +1,6 @@
-"""
-Модуль 1 — параметры LLM-запроса, подсчёт токенов и резервный провайдер.
+"""Занятия 2 и 3. Параметры запроса и резервная модель GigaChat."""
 
-Что делает этот файл:
-  call_gigachat(...)   спрашивает GigaChat  — основной провайдер
-  call_huggingface(...) спрашивает HuggingFace — резервный провайдер
-  ask_llm(...)         решает, кого спросить, и меряет время ответа
-
-Занятие 2: меняешь только блок "НАСТРОЙКИ СТУДЕНТА" (TODO 1-4) и смотришь,
-           как параметры влияют на ответ, на токены и на повторяемость.
-Занятие 3: дописываешь тело функции ask_llm (TODO 5) — резервный провайдер.
-
-Запуск:
-    python llm_client.py
-"""
-
+import argparse
 import os
 import time
 import ssl
@@ -21,7 +8,6 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from gigachat import GigaChat
-from openai import OpenAI
 
 import token_tracker
 
@@ -60,11 +46,10 @@ SYSTEM_PROMPT = "Ты - терпеливый наставник, объясня�
 #  КОД НИЖЕ УЖЕ РАБОТАЕТ — менять не нужно, но прочитай его
 # ====================================================================
 
-def call_gigachat(question: str) -> dict:
+def call_gigachat(question: str, *, model: str, credentials: str) -> dict:
     """Спрашивает GigaChat. Возвращает ответ, токены и причину остановки."""
-    credentials = os.getenv("GIGACHAT_CREDENTIALS")
     if not credentials:
-        raise ValueError("GIGACHAT_CREDENTIALS не найден в .env")
+        raise ValueError("Нет ключа для модели")
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -75,17 +60,18 @@ def call_gigachat(question: str) -> dict:
         credentials=credentials,
         scope=os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS"),
         ssl_context=ssl.create_default_context(),
+        timeout=30,
         base_url="https://api.giga.chat/v1",
     ) as client:
         response = client.chat({
             "messages": messages,
-            "model": "GigaChat-2",
+            "model": model,
             "temperature": TEMPERATURE,
             "max_tokens": MAX_TOKENS,
         })
 
     usage = response.usage
-    token_tracker.record("GigaChat", usage.prompt_tokens, usage.completion_tokens)
+    token_tracker.record(model, usage.prompt_tokens, usage.completion_tokens)
 
     return {
         "answer": response.choices[0].message.content,
@@ -96,65 +82,30 @@ def call_gigachat(question: str) -> dict:
     }
 
 
-def call_huggingface(question: str) -> dict:
-    """Спрашивает HuggingFace — резервный провайдер. Тот же формат ответа."""
-    api_key = os.getenv("HF_API_KEY")
-    if not api_key:
-        raise ValueError("HF_API_KEY не найден в .env")
+def ask_llm(question: str, *, demo_failure: bool = False) -> tuple:
+    """Одна попытка на основной модели и одна на резервной при ошибке."""
+    primary = os.getenv("GIGACHAT_CREDENTIALS", "")
+    backup = os.getenv("GIGACHAT_BACKUP_CREDENTIALS") or primary
+    if demo_failure:
+        # Меняем только локальное значение, оставляя .env и резерв без изменений.
+        primary = "сломанный_ключ"
 
-    client = OpenAI(api_key=api_key, base_url="https://router.huggingface.co/v1")
-    model = os.getenv("HF_MODEL", "meta-llama/Llama-3.3-70B-Instruct")
-
-    response = client.chat.completions.create(
-        model=model,
-        temperature=TEMPERATURE,
-        max_tokens=MAX_TOKENS,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": question},
-        ],
-    )
-
-    usage = response.usage
-    token_tracker.record("HuggingFace", usage.prompt_tokens, usage.completion_tokens)
-
-    return {
-        "answer": response.choices[0].message.content,
-        "prompt_tokens": usage.prompt_tokens,
-        "completion_tokens": usage.completion_tokens,
-        "total_tokens": usage.total_tokens,
-        "finish_reason": response.choices[0].finish_reason,
-    }
+    start = time.perf_counter()
+    try:
+        result = call_gigachat(question, model="GigaChat-2", credentials=primary)
+        provider = "GigaChat"
+    except Exception as error:
+        # Не печатаем тело ответа или заголовки с ключом.
+        print(f"Основной запрос не выполнен ({type(error).__name__}). Пробую GigaChat-2-Pro.")
+        result = call_gigachat(question, model="GigaChat-2-Pro", credentials=backup)
+        provider = "GigaChat-2-Pro"
+    return result, provider, time.perf_counter() - start
 
 
-def ask_llm(question: str) -> tuple:
-    """Задаёт вопрос модели. Возвращает (результат, имя_провайдера, latency).
-
-    TODO 5 (Занятие 3): сейчас резерва нет — если GigaChat недоступен,
-    скрипт просто падает. Твоя задача — сделать так, чтобы при ЛЮБОЙ ошибке
-    GigaChat вопрос уходил в HuggingFace, а пользователь всё равно получал ответ.
-
-    Что нужно сделать:
-      1. Оберни вызов call_gigachat в try / except Exception as e.
-      2. В блоке except: напечатай предупреждение с текстом ошибки,
-         вызови call_huggingface(question) и поставь provider = "HuggingFace".
-      3. Строку с latency и return не трогай — она уже написана.
-    """
-    start = time.time()
-
-    # --- заменить этот блок на try/except (см. пункты 1-3 выше) ---
-    result = call_gigachat(question)
-    provider = "GigaChat"
-    # --- конец блока ---
-
-    latency = time.time() - start
-    return result, provider, latency
-
-
-def main():
+def main(demo_failure: bool = False) -> int:
     if not MY_QUESTION:
         print("Сначала впиши свой вопрос в MY_QUESTION (TODO 1) и сохрани файл.")
-        return
+        return 1
 
     print("=" * 60)
     print("ВЫЗОВ LLM")
@@ -166,10 +117,10 @@ def main():
     print()
 
     try:
-        result, provider, latency = ask_llm(MY_QUESTION)
+        result, provider, latency = ask_llm(MY_QUESTION, demo_failure=demo_failure)
     except Exception as e:
-        print(f"Оба провайдера недоступны: {e}")
-        return
+        print(f"Обе попытки не удались ({type(e).__name__}). Проверьте ключи и доступ к API.")
+        return 1
 
     print(f"[{provider}] ответил за {latency:.2f} сек.")
     print()
@@ -181,7 +132,11 @@ def main():
 
     if result["finish_reason"] == "length":
         print("  ^ ответ обрезан по лимиту max_tokens — увеличь MAX_TOKENS")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--demo-failure", action="store_true",
+                        help="Подставить неверный ключ только для основного запроса")
+    raise SystemExit(main(parser.parse_args().demo_failure))
