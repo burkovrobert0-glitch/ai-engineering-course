@@ -13,3 +13,4 @@ qdrant_chunks/
 module_03/data/sources/*.pdf
 module_03/data/sources/fetch_log.json
 module_03/qdrant_storage/
+module_03/data/index_manifest.json
