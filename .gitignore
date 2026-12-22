@@ -9,3 +9,4 @@ qdrant_chunks/
 *.key
 .idea/
 .vscode/
+.token_usage.json
