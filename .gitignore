@@ -9,3 +9,7 @@ qdrant_chunks/
 *.key
 .idea/
 .vscode/
+.token_usage.json
+module_03/data/sources/*.pdf
+module_03/data/sources/fetch_log.json
+module_03/qdrant_storage/
